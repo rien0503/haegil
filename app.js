@@ -1,0 +1,384 @@
+{
+const $ = (id) => document.getElementById(id);
+const DEMO = new URLSearchParams(location.search).has('demo');
+const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const DEFAULT = { lng: 126.9779, lat: 37.5663, name: '서울시청' };
+
+let saved = null;
+try { saved = JSON.parse(localStorage.getItem('haegil.loc')); } catch (e) {}
+
+const state = {
+  loc: saved || DEFAULT,
+  day: startOfDay(new Date()),
+  minutes: minutesOf(new Date()),
+  times: null,
+  buildings: [],
+  weather: null,
+  wxKey: '',
+  playing: null,
+};
+
+function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+function minutesOf(d) { return d.getHours() * 60 + d.getMinutes(); }
+function selDate() { const d = new Date(state.day); d.setMinutes(state.minutes); return d; }
+const fmt = (d) => d ? d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '--:--';
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dirName = (az) => ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'][Math.round(az / 22.5) % 16];
+
+function toast(msg, ms = 2500) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = 'none'), ms);
+}
+
+// ---------- colour by sun altitude ----------
+// [altitude, r, g, b, alpha] for the multiply overlay
+const TINT = [
+  [90, 255, 255, 255, 0], [12, 255, 248, 235, 0], [6, 255, 214, 150, 0.2], [2, 255, 172, 70, 0.42],
+  [-1, 250, 130, 80, 0.45], [-4, 150, 110, 200, 0.45], [-5, 70, 100, 230, 0.52],
+  [-8, 35, 55, 160, 0.62], [-12, 18, 26, 90, 0.72], [-90, 10, 14, 50, 0.78],
+];
+function tintFor(alt, cloud) {
+  let i = 0; while (i < TINT.length - 2 && alt < TINT[i + 1][0]) i++;
+  const a = TINT[i], b = TINT[i + 1], f = (a[0] - alt) / (a[0] - b[0]);
+  let [r, g, bl, al] = [1, 2, 3, 4].map((k) => a[k] + (b[k] - a[k]) * Math.max(0, Math.min(1, f)));
+  if (cloud != null) { // overcast washes colour toward grey
+    const c = Math.min(1, cloud / 100) * 0.75;
+    const grey = alt > -6 ? 175 : 60;
+    r += (grey - r) * c; g += (grey - g) * c; bl += (grey + 10 - bl) * c;
+    if (alt > 6) al = Math.max(al, 0.18 * c);
+  }
+  return [r, g, bl, al];
+}
+const rgba = ([r, g, b, a]) => `rgba(${r | 0},${g | 0},${b | 0},${a.toFixed(3)})`;
+const PHASE = {
+  day: { label: '낮', bg: '#cfe3ff', fg: '#13203f' },
+  golden: { label: '골든아워', bg: '#ffb23e', fg: '#2b1600' },
+  blue: { label: '블루아워', bg: '#5b82ff', fg: '#fff' },
+  night: { label: '밤', bg: '#262b52', fg: '#cfd4ff' },
+};
+const TRACK = { day: '#9cc4ee', golden: '#ffb23e', blue: '#4a6fe8', night: '#1b2048' };
+
+// ---------- map ----------
+const demoStyle = () => {
+  const c = state.loc, feats = [];
+  for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) {
+    if ((i * 7 + j * 3) % 4 === 0) continue;
+    const x = c.lng + i * 0.0009, y = c.lat + j * 0.0007, w = 0.00045, h = 0.0003;
+    feats.push({ type: 'Feature', properties: { render_height: 8 + ((i * 31 + j * 17) % 9 + 9) % 9 * 9, render_min_height: 0 },
+      geometry: { type: 'Polygon', coordinates: [[[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]] } });
+  }
+  return { version: 8, glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+    sources: { demo: { type: 'geojson', data: { type: 'FeatureCollection', features: feats } } },
+    layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#ece7de' } },
+      { id: 'bld-2d', type: 'fill', source: 'demo', paint: { 'fill-color': '#ddd' } }] };
+};
+
+const map = new maplibregl.Map({
+  container: 'map', style: DEMO ? demoStyle() : STYLE,
+  center: [state.loc.lng, state.loc.lat], zoom: 16.2, pitch: 55, bearing: -20,
+  maxPitch: 75, attributionControl: false, localIdeographFontFamily: '"Apple SD Gothic Neo","Noto Sans KR",sans-serif',
+});
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: false }), 'top-right');
+map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+
+const pinEl = document.createElement('div'); pinEl.className = 'pin';
+const pin = new maplibregl.Marker({ element: pinEl, draggable: true }).setLngLat([state.loc.lng, state.loc.lat]).addTo(map);
+pin.on('dragend', () => { const p = pin.getLngLat(); setLoc({ lng: p.lng, lat: p.lat, name: '선택한 지점' }, false); });
+
+let bldSource = null, bldLayerArgs = null;
+map.on('load', () => {
+  const layers = map.getStyle().layers;
+  const firstSymbol = (layers.find((l) => l.type === 'symbol') || {}).id;
+  // swap the style's own buildings for ours
+  let src = null;
+  for (const l of layers) {
+    if (l['source-layer'] === 'building' || l.id === 'bld-2d') { src = { source: l.source, sourceLayer: l['source-layer'] }; map.removeLayer(l.id); }
+  }
+  bldSource = src || { source: 'openmaptiles', sourceLayer: 'building' };
+  map.addSource('shadows', { type: 'geojson', data: empty() });
+  map.addSource('sun', { type: 'geojson', data: empty() });
+  map.addSource('sun-text', { type: 'geojson', data: empty() }); // separate: a font failure must not hide the lines
+  map.addLayer({ id: 'shadows', type: 'fill', source: 'shadows', paint: { 'fill-color': '#2a2346', 'fill-opacity': ['get', 'o'], 'fill-antialias': false } }, firstSymbol);
+  bldLayerArgs = { id: 'bld-3d', type: 'fill-extrusion', source: bldSource.source, minzoom: 13,
+    paint: {
+      'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, '#efe9df', 60, '#e2dcd4', 200, '#d4d0cf'],
+      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+      'fill-extrusion-opacity': 0.94,
+    } };
+  if (bldSource.sourceLayer) bldLayerArgs['source-layer'] = bldSource.sourceLayer;
+  map.addLayer(bldLayerArgs, firstSymbol);
+  map.addLayer({ id: 'sun-lines', type: 'line', source: 'sun', filter: ['==', ['geometry-type'], 'LineString'],
+    layout: { 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'c'], 'line-width': ['get', 'w'], 'line-dasharray': [2, 1.5], 'line-opacity': ['get', 'o'] } });
+  map.addLayer({ id: 'sun-dots', type: 'circle', source: 'sun', filter: ['==', ['get', 'k'], 'hour'],
+    paint: { 'circle-radius': 4, 'circle-color': '#fff36b', 'circle-stroke-color': '#7a5a00', 'circle-stroke-width': 1 } });
+  map.addLayer({ id: 'sun-ball', type: 'circle', source: 'sun', filter: ['==', ['get', 'k'], 'ball'],
+    paint: { 'circle-radius': 13, 'circle-color': ['get', 'c'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-blur': 0.1 } });
+  map.addLayer({ id: 'sun-labels', type: 'symbol', source: 'sun-text',
+    layout: { 'text-field': ['get', 't'], 'text-size': ['get', 's'], 'text-font': DEMO ? ['Open Sans Semibold'] : ['Noto Sans Bold'],
+      'text-offset': [0, 1.2], 'text-allow-overlap': true },
+    paint: { 'text-color': '#fff', 'text-halo-color': 'rgba(20,20,40,.85)', 'text-halo-width': 1.6 } });
+  map.on('idle', collectBuildings);
+  map.on('moveend', () => { collectBuildings(); drawSun(); });
+  map.on('zoomend', drawSun);
+  layoutPadding();
+  update();
+});
+function layoutPadding() {
+  const top = $('top').getBoundingClientRect().bottom, bottom = innerHeight - $('sheet').getBoundingClientRect().top;
+  for (const c of ['top-right', 'top-left']) document.querySelector(`.maplibregl-ctrl-${c}`).style.top = `${top}px`;
+  map.setPadding({ top: top + 10, bottom: bottom + 10, left: 0, right: 0 });
+  drawSun();
+}
+addEventListener('resize', () => setTimeout(layoutPadding, 100));
+map.on('error', (e) => { if (!DEMO && /style|tiles/i.test(String(e.error && e.error.message))) toast('지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'); });
+
+const empty = () => ({ type: 'FeatureCollection', features: [] });
+
+// ---------- buildings & shadows ----------
+let collectTimer = null;
+function collectBuildings() {
+  clearTimeout(collectTimer);
+  collectTimer = setTimeout(() => {
+    if (!bldSource || map.getZoom() < 14) { state.buildings = []; drawShadows(); return; }
+    const opts = bldSource.sourceLayer ? { sourceLayer: bldSource.sourceLayer } : {};
+    const b = map.getBounds(), padX = (b.getEast() - b.getWest()) * 0.6, padY = (b.getNorth() - b.getSouth()) * 0.6;
+    const W = b.getWest() - padX, E = b.getEast() + padX, S = b.getSouth() - padY, N = b.getNorth() + padY;
+    const seen = new Set(), out = [];
+    for (const f of map.querySourceFeatures(bldSource.source, opts)) {
+      const h = f.properties.render_height ?? 8, mh = f.properties.render_min_height ?? 0;
+      const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : [];
+      for (const p of polys) {
+        const ring = p[0]; if (!ring || ring.length < 3) continue;
+        const [x, y] = ring[0]; if (x < W || x > E || y < S || y > N) continue;
+        const key = `${x.toFixed(6)},${y.toFixed(6)},${h}`; if (seen.has(key)) continue;
+        seen.add(key); out.push({ ring, h, mh });
+        if (out.length > 6000) break;
+      }
+    }
+    state.buildings = out;
+    drawShadows();
+  }, 120);
+}
+
+function drawShadows() {
+  const src = map.getSource && map.getSource('shadows'); if (!src) return;
+  const p = Sun.position(selDate(), state.loc.lat, state.loc.lng);
+  const feats = [];
+  if (p.altitude > 0.5) {
+    const o = Math.min(0.42, 0.12 + p.altitude / 40) * (1 - Math.min(0.8, (cloudAt() ?? 0) / 125));
+    for (const b of state.buildings) {
+      const s = Sun.shadow(b.ring, b.h, b.mh, p.azimuth, p.altitude, 700);
+      if (s) feats.push({ type: 'Feature', properties: { o }, geometry: { type: 'Polygon', coordinates: [s] } });
+    }
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
+}
+
+// ---------- sun lines ----------
+function drawSun() {
+  const src = map.getSource && map.getSource('sun'); if (!src) return;
+  const { lng, lat } = state.loc, t = state.times;
+  const mpp = 156543.03 * Math.cos(lat * Math.PI / 180) / 2 ** map.getZoom();
+  const pad = map.getPadding(), visH = innerHeight - pad.top - pad.bottom;
+  const r = mpp * Math.min(innerWidth, visH) * 0.4, L = r * 1.5;
+  const F = [];
+  const line = (az, c, w, o, label) => {
+    const end = Sun.destination(lng, lat, az, L);
+    F.push({ type: 'Feature', properties: { c, w, o }, geometry: { type: 'LineString', coordinates: [[lng, lat], end] } });
+    if (label) F.push({ type: 'Feature', properties: { t: label, s: 13 }, geometry: { type: 'Point', coordinates: end } });
+  };
+  if (t && t.sunrise) line(Sun.position(t.sunrise, lat, lng).azimuth, '#ffb23e', 4, 0.95, `일출 ${fmt(t.sunrise)}`);
+  if (t && t.sunset) line(Sun.position(t.sunset, lat, lng).azimuth, '#ff6a3d', 4, 0.95, `일몰 ${fmt(t.sunset)}`);
+  // hourly sun path while above the horizon
+  for (let h = 0; h < 24; h++) {
+    const d = new Date(state.day); d.setHours(h);
+    const p = Sun.position(d, lat, lng);
+    if (p.altitude <= 0) continue;
+    const pt = Sun.destination(lng, lat, p.azimuth, r * (0.45 + 0.55 * Math.cos(p.altitude * Math.PI / 180)));
+    F.push({ type: 'Feature', properties: { k: 'hour', t: `${h}시`, s: 11 }, geometry: { type: 'Point', coordinates: pt } });
+  }
+  const p = Sun.position(selDate(), lat, lng);
+  const up = p.altitude > 0;
+  line(p.azimuth, up ? '#fff36b' : '#8f94b8', up ? 5 : 3, up ? 1 : 0.6);
+  const ball = Sun.destination(lng, lat, p.azimuth, up ? r * (0.45 + 0.55 * Math.cos(p.altitude * Math.PI / 180)) : r * 1.05);
+  F.push({ type: 'Feature', properties: { k: 'ball', c: up ? '#ffd23e' : '#6a6f94' }, geometry: { type: 'Point', coordinates: ball } });
+  src.setData({ type: 'FeatureCollection', features: F.filter((f) => !f.properties.t || f.properties.k) });
+  map.getSource('sun-text').setData({ type: 'FeatureCollection', features: F.filter((f) => f.properties.t) });
+}
+
+// ---------- weather ----------
+function cloudAt() {
+  const w = state.weather; if (!w) return null;
+  const k = `${ymd(state.day)}T${String(Math.floor(state.minutes / 60)).padStart(2, '0')}:00`;
+  const i = w.hourly.time.indexOf(k); return i < 0 ? null : w.hourly.cloud_cover[i];
+}
+async function loadWeather() {
+  const key = `${state.loc.lat.toFixed(2)},${state.loc.lng.toFixed(2)},${ymd(state.day)}`;
+  if (key === state.wxKey) return; state.wxKey = key; state.weather = null; renderWeather('불러오는 중…');
+  const diff = Math.round((state.day - startOfDay(new Date())) / 86400000);
+  if (diff > 15 || diff < -60) { renderWeather('이 날짜는 구름 예보가 없어요 (오늘부터 15일 뒤까지 가능).'); return; }
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${state.loc.lat.toFixed(4)}&longitude=${state.loc.lng.toFixed(4)}`
+    + `&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability&timezone=auto`
+    + `&start_date=${ymd(state.day)}&end_date=${ymd(state.day)}`;
+  try {
+    const r = await fetch(u); if (!r.ok) throw new Error(r.status);
+    const j = await r.json(); if (key !== state.wxKey) return;
+    state.weather = j; renderWeather(); update(true);
+  } catch (e) { if (key === state.wxKey) renderWeather('날씨를 불러오지 못했어요.'); }
+}
+function renderWeather(msg) {
+  $('wxDay').textContent = state.day.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
+  const w = state.weather, box = $('wx');
+  if (!w) { box.innerHTML = ''; $('wxNote').textContent = msg || ''; return; }
+  const h = w.hourly, selH = Math.floor(state.minutes / 60);
+  box.innerHTML = h.cloud_cover.map((v, i) => `<div class="${i === selH ? 'sel' : ''}" style="height:${Math.max(3, v)}%" title="${i}시 ${v}%"></div>`).join('');
+  const t = state.times, sh = t && t.sunset ? t.sunset.getHours() : 18;
+  const lo = h.cloud_cover_low[sh], mid = h.cloud_cover_mid[sh], hi = h.cloud_cover_high[sh], tot = h.cloud_cover[sh], rain = h.precipitation_probability?.[sh];
+  let v = '보통';
+  if (lo > 70 || tot > 90 || rain > 60) v = '낮음 (하늘이 막힘)';
+  else if (lo < 35 && mid + hi >= 25 && mid + hi <= 140) v = '높음 (높은 구름이 물들 가능성)';
+  else if (tot < 15) v = '맑음 (깨끗한 해넘이, 노을 색은 약할 수 있음)';
+  $('wxNote').innerHTML = `일몰 무렵(${sh}시) 구름 ${tot}% · 낮은 ${lo}% · 중간 ${mid}% · 높은 ${hi}%${rain != null ? ` · 강수 ${rain}%` : ''}<br>노을 기대: <b>${esc(v)}</b> <span>(구름 예보로 낸 대략적인 추정)</span>`;
+}
+function renderLinks() {
+  const { lat, lng } = state.loc;
+  const L = [
+    ['기상청 날씨누리', 'https://www.weather.go.kr/w/index.do'],
+    ['Windy 구름 지도', `https://www.windy.com/-Clouds-clouds?clouds,${lat.toFixed(3)},${lng.toFixed(3)},11`],
+    ['Sunsethue 노을 예보', 'https://sunsethue.com/'],
+    ['Ventusky 구름', `https://www.ventusky.com/?p=${lat.toFixed(3)};${lng.toFixed(3)};9&l=clouds-total`],
+  ];
+  $('links').innerHTML = L.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)} ↗</a>`).join('');
+}
+
+// ---------- UI update ----------
+let raf = 0;
+function update(skipWx) {
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(() => {
+    const { lat, lng } = state.loc;
+    const dayKey = `${ymd(state.day)},${lat},${lng}`;
+    if (update.key !== dayKey) { update.key = dayKey; state.times = Sun.times(state.day, lat, lng); renderSummary(); paintTrack(); renderLinks(); }
+    if (!skipWx) loadWeather();
+    const d = selDate(), p = Sun.position(d, lat, lng), ph = Sun.phase(p.altitude), P = PHASE[ph];
+    $('clock').textContent = fmt(d);
+    $('phase').textContent = P.label; $('phase').style.background = P.bg; $('phase').style.color = P.fg;
+    const shadowX = p.altitude > 0.5 ? `그림자 길이 = 높이 × ${(1 / Math.tan(p.altitude * Math.PI / 180)).toFixed(1)}` : '그림자 없음 (해가 지평선 아래)';
+    $('pos').textContent = `해 고도 ${p.altitude.toFixed(1)}° · 방위 ${Math.round(p.azimuth)}° (${dirName(p.azimuth)}) · ${shadowX}`;
+    $('slider').value = state.minutes;
+    if ($('date').value !== ymd(state.day)) $('date').value = ymd(state.day);
+    $('tint').style.backgroundColor = rgba(tintFor(p.altitude, cloudAt()));
+    if (map.getLayer && map.getLayer('bld-3d')) {
+      const up = Math.max(0, p.altitude);
+      const [r, g, b] = tintFor(p.altitude, null);
+      map.setLight({ anchor: 'map', position: [1.5, p.azimuth, Math.min(88, Math.max(10, 90 - up))], color: `rgb(${r | 0},${g | 0},${b | 0})`, intensity: p.altitude > 0 ? 0.55 : 0.2 });
+    }
+    drawShadows(); drawSun();
+    if (state.weather) renderWeather();
+  });
+}
+
+function renderSummary() {
+  const t = state.times, { lat, lng } = state.loc;
+  $('tRise').textContent = fmt(t.sunrise); $('tSet').textContent = fmt(t.sunset);
+  $('aRise').textContent = t.sunrise ? `${Math.round(Sun.position(t.sunrise, lat, lng).azimuth)}°` : '';
+  $('aSet').textContent = t.sunset ? `${Math.round(Sun.position(t.sunset, lat, lng).azimuth)}°` : '';
+  const chip = (cls, n, a, b) => a && b ? `<button class="chip ${cls}" data-t="${a.getTime()}">${n} ${fmt(a)}–${fmt(b)}</button>` : '';
+  $('chips').innerHTML = chip('b', '아침 블루', t.blueMorningStart, t.goldenMorningStart) + chip('g', '아침 골든', t.goldenMorningStart, t.goldenMorningEnd)
+    + chip('g', '저녁 골든', t.goldenEveningStart, t.goldenEveningEnd) + chip('b', '저녁 블루', t.goldenEveningEnd, t.blueEveningEnd);
+  renderNext();
+}
+function renderNext() {
+  const t = state.times; if (!t) return;
+  const now = new Date();
+  if (ymd(state.day) !== ymd(now)) { $('next').textContent = ''; return; }
+  const ev = [['아침 블루아워', t.blueMorningStart], ['일출', t.sunrise], ['저녁 골든아워', t.goldenEveningStart], ['일몰', t.sunset], ['블루아워 끝', t.blueEveningEnd]]
+    .filter(([, d]) => d && d > now).sort((a, b) => a[1] - b[1])[0];
+  if (!ev) { $('next').textContent = '오늘 일정 끝'; return; }
+  const m = Math.round((ev[1] - now) / 60000);
+  $('next').textContent = `${ev[0]}까지 ${m >= 60 ? `${Math.floor(m / 60)}시간 ` : ''}${m % 60}분`;
+}
+function paintTrack() {
+  const stops = [];
+  for (let m = 0; m <= 1440; m += 10) {
+    const d = new Date(state.day); d.setMinutes(m);
+    const ph = Sun.phase(Sun.position(d, state.loc.lat, state.loc.lng).altitude);
+    stops.push(`${TRACK[ph]} ${(m / 14.4).toFixed(2)}%`);
+  }
+  $('slider').style.background = `linear-gradient(90deg,${stops.join(',')})`;
+}
+
+function setLoc(loc, fly = true) {
+  state.loc = loc;
+  try { localStorage.setItem('haegil.loc', JSON.stringify(loc)); } catch (e) {}
+  pin.setLngLat([loc.lng, loc.lat]);
+  if (fly) map.flyTo({ center: [loc.lng, loc.lat], zoom: Math.max(map.getZoom(), 16), essential: true });
+  update();
+}
+
+// ---------- controls ----------
+$('slider').addEventListener('input', (e) => { state.minutes = +e.target.value; update(true); });
+$('date').addEventListener('change', (e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split('-').map(Number); state.day = new Date(y, m - 1, d); update(); });
+const shiftDay = (n) => { const d = new Date(state.day); d.setDate(d.getDate() + n); state.day = startOfDay(d); update(); };
+$('prev').addEventListener('click', () => shiftDay(-1));
+$('nextd').addEventListener('click', () => shiftDay(1));
+$('nowBtn').addEventListener('click', () => { const n = new Date(); state.day = startOfDay(n); state.minutes = minutesOf(n); update(); });
+$('play').addEventListener('click', () => {
+  if (state.playing) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
+  $('play').textContent = '❚❚';
+  state.playing = setInterval(() => { state.minutes = (state.minutes + 4) % 1440; update(true); }, 50);
+});
+$('chips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-t]'); if (!b) return;
+  state.minutes = minutesOf(new Date(+b.dataset.t)); update(true);
+});
+$('grab').addEventListener('click', () => { $('sheet').classList.toggle('open'); layoutPadding(); });
+
+function locate(silent) {
+  if (!navigator.geolocation) { if (!silent) toast('이 기기에서는 위치를 쓸 수 없어요.'); return; }
+  navigator.geolocation.getCurrentPosition(
+    (p) => setLoc({ lng: p.coords.longitude, lat: p.coords.latitude, name: '내 위치' }),
+    () => { if (!silent) toast('위치 권한이 필요해요. 설정 > Safari > 위치에서 허용해 주세요.', 4000); },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+}
+$('locate').addEventListener('click', () => locate(false));
+
+// long-press on the map moves the reference point
+let lp = null;
+map.on('touchstart', (e) => { if (e.originalEvent.touches.length !== 1) return; const ll = e.lngLat; lp = setTimeout(() => { setLoc({ lng: ll.lng, lat: ll.lat, name: '선택한 지점' }, false); toast('기준점을 옮겼어요'); }, 650); });
+['touchend', 'touchmove', 'movestart'].forEach((ev) => map.on(ev, () => clearTimeout(lp)));
+map.on('contextmenu', (e) => setLoc({ lng: e.lngLat.lng, lat: e.lngLat.lat, name: '선택한 지점' }, false));
+
+// place search (Photon / OpenStreetMap)
+let sq = null;
+$('q').addEventListener('input', () => {
+  clearTimeout(sq); const q = $('q').value.trim();
+  if (q.length < 2) { $('results').style.display = 'none'; return; }
+  sq = setTimeout(async () => {
+    try {
+      const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lat=${state.loc.lat}&lon=${state.loc.lng}`);
+      const j = await r.json();
+      const box = $('results');
+      box.innerHTML = j.features.length ? j.features.map((f, i) => {
+        const p = f.properties, sub = [p.city, p.county, p.state, p.country].filter(Boolean).join(' · ');
+        return `<button data-i="${i}">${esc(p.name || sub)}<small>${esc(sub)}</small></button>`;
+      }).join('') : '<div style="padding:10px;color:var(--dim)">결과 없음</div>';
+      box.style.display = 'block'; box._f = j.features;
+    } catch (e) { toast('검색에 실패했어요.'); }
+  }, 350);
+});
+$('results').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-i]'); if (!b) return;
+  const f = $('results')._f[+b.dataset.i];
+  $('results').style.display = 'none'; $('q').value = f.properties.name || ''; $('q').blur();
+  setLoc({ lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], name: f.properties.name });
+});
+
+if (DEMO) window._map = map;
+setInterval(() => { renderNext(); }, 30000);
+if (!saved && !DEMO) locate(true);
+if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+}

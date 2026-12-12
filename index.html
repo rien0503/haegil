@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>해길</title>
+<meta name="description" content="내 위치의 일출·일몰 방향, 골든아워·블루아워, 3D 건물 그림자를 시간대별로 보여주는 촬영 계획 지도">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="해길">
+<meta name="theme-color" content="#14182e">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<style>
+:root{--panel:rgba(18,21,40,.86);--ink:#f4f1ea;--dim:#a9adc4;--gold:#ffb23e;--sunset:#ff6a3d;--blue:#5b82ff;--line:rgba(255,255,255,.12);
+  --st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#14182e;color:var(--ink);
+  font:15px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+#map{position:fixed;inset:0}
+#tint{position:fixed;inset:0;pointer-events:none;mix-blend-mode:multiply;transition:background-color .25s}
+button,input{font:inherit;color:inherit}
+button{background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
+button:active{background:rgba(255,255,255,.18)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.card{background:var(--panel);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:18px}
+
+#top{position:fixed;left:10px;right:10px;top:calc(var(--st) + 10px);display:grid;gap:8px;max-width:560px;margin:0 auto}
+#searchRow{display:flex;gap:8px}
+#q{flex:1;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);padding:0 14px;font-size:16px;
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+#q::placeholder{color:var(--dim)}
+#locate{width:44px;padding:0;background:var(--panel);display:grid;place-items:center}
+#results{display:none;padding:4px}
+#results button{display:block;width:100%;text-align:left;border:0;background:none;border-radius:10px;padding:8px 10px;min-height:44px}
+#results small{color:var(--dim);display:block}
+#summary{padding:10px 14px}
+#rs{display:flex;gap:6px 16px;align-items:baseline;flex-wrap:wrap}
+.big{font-size:24px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.big i{font-style:normal;font-size:13px;font-weight:500;color:var(--dim);margin-right:6px}
+.big b{font-weight:500;font-size:13px;color:var(--dim);margin-left:4px}
+#next{color:var(--gold);font-size:13px;width:100%;margin-top:-4px}#next:empty{display:none}
+#chips{display:flex;gap:6px;margin-top:6px;overflow-x:auto;scrollbar-width:none}
+.chip{flex:none;font-size:12px;padding:3px 9px;border-radius:999px;font-variant-numeric:tabular-nums}
+.chip.g{background:rgba(255,178,62,.18);color:#ffd08a}.chip.b{background:rgba(91,130,255,.2);color:#b3c4ff}
+
+#sheet{position:fixed;left:0;right:0;bottom:0;padding:8px 14px calc(var(--sb) + 12px);border-radius:20px 20px 0 0;max-width:640px;margin:0 auto;
+  max-height:70vh;overflow-y:auto}
+#grab{display:block;margin:0 auto 4px;width:60px;min-height:22px;border:0;background:none;padding:0}
+#grab::before{content:"";display:block;margin:auto;width:38px;height:5px;border-radius:3px;background:rgba(255,255,255,.3)}
+#now{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+#clock{font-size:40px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1}
+#phase{font-weight:700;padding:2px 10px;border-radius:999px;font-size:14px}
+#pos{color:var(--dim);font-size:13px;width:100%;font-variant-numeric:tabular-nums}
+#slider{width:100%;margin:12px 0 4px;-webkit-appearance:none;appearance:none;height:30px;border-radius:15px;background:#333;border:1px solid var(--line)}
+#slider::-webkit-slider-thumb{-webkit-appearance:none;width:30px;height:30px;border-radius:50%;background:#fff;border:3px solid var(--gold);box-shadow:0 2px 8px rgba(0,0,0,.5)}
+#slider::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:#fff;border:3px solid var(--gold)}
+#ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);padding:0 6px}
+#ctrl{display:flex;gap:8px;margin-top:10px;align-items:center}
+#date{height:44px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.08);padding:0 10px;font-size:16px;flex:1;color-scheme:dark}
+#ctrl .sq{width:44px;padding:0}
+#more{display:none;margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+#sheet.open #more{display:block}
+h2{font-size:15px;margin:0 0 8px}
+#wx{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px;align-items:end;height:70px}
+#wx div{background:linear-gradient(#cfd4e6,#8890b0);border-radius:2px 2px 0 0;min-height:2px}
+#wx div.sel{background:linear-gradient(#ffe0a8,var(--gold))}
+#wxAxis{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:2px}
+#wxNote{font-size:13px;margin:8px 0;color:var(--ink)}
+#wxNote span{color:var(--dim)}
+#links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+#links a{display:flex;align-items:center;min-height:44px;padding:0 12px;border-radius:12px;background:rgba(255,255,255,.08);border:1px solid var(--line);
+  color:var(--ink);text-decoration:none;font-size:14px}
+#legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:12px}
+#legend span::before{content:"";display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle;background:var(--c)}
+.foot{font-size:11px;color:var(--dim);margin-top:10px}
+#toast{position:fixed;left:50%;top:40%;transform:translateX(-50%);padding:10px 14px;display:none;font-size:14px;text-align:center;max-width:80vw}
+.maplibregl-ctrl-top-right,.maplibregl-ctrl-top-left{margin-top:8px}
+.pin{width:22px;height:22px;border-radius:50%;background:#fff;border:5px solid var(--sunset);box-shadow:0 0 0 6px rgba(255,106,61,.25),0 2px 6px rgba(0,0,0,.5)}
+@media (prefers-reduced-motion:reduce){#tint{transition:none}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="tint"></div>
+
+<div id="top">
+  <div id="searchRow">
+    <input id="q" type="search" placeholder="장소 검색 (예: 반포대교)" autocomplete="off" enterkeyhint="search">
+    <button id="locate" title="내 위치" aria-label="내 위치">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+    </button>
+  </div>
+  <div id="results" class="card"></div>
+  <div id="summary" class="card">
+    <div id="rs">
+      <div class="big"><i>일출</i><span id="tRise">--:--</span><b id="aRise"></b></div>
+      <div class="big"><i>일몰</i><span id="tSet">--:--</span><b id="aSet"></b></div>
+      <div id="next"></div>
+    </div>
+    <div id="chips"></div>
+  </div>
+</div>
+
+<div id="sheet" class="card">
+  <button id="grab" aria-label="자세히 보기"></button>
+  <div id="now">
+    <div id="clock">--:--</div>
+    <div id="phase">-</div>
+    <div id="pos"></div>
+  </div>
+  <input id="slider" type="range" min="0" max="1439" step="1" value="720" aria-label="시각">
+  <div id="ticks"><span>0시</span><span>6</span><span>12</span><span>18</span><span>24시</span></div>
+  <div id="ctrl">
+    <button id="prev" class="sq" aria-label="전날">‹</button>
+    <input id="date" type="date" aria-label="날짜">
+    <button id="nextd" class="sq" aria-label="다음날">›</button>
+    <button id="nowBtn">지금</button>
+    <button id="play" class="sq" aria-label="재생">▶</button>
+  </div>
+  <div id="more">
+    <h2>구름 예보 <span id="wxDay" style="color:var(--dim);font-weight:400"></span></h2>
+    <div id="wx"></div>
+    <div id="wxAxis"><span>0시</span><span>6</span><span>12</span><span>18</span><span>23시</span></div>
+    <div id="wxNote">불러오는 중…</div>
+    <div id="links"></div>
+    <div id="legend">
+      <span style="--c:#ffb23e">일출 방향</span>
+      <span style="--c:#ff6a3d">일몰 방향</span>
+      <span style="--c:#fff36b">선택 시각의 해</span>
+      <span style="--c:#2a2346">건물 그림자</span>
+    </div>
+    <div class="foot">시각은 이 기기의 시간대 기준. 건물 높이는 OpenStreetMap 자료라 일부 건물은 실제와 다를 수 있음. 지도 © OpenFreeMap · OpenStreetMap 기여자. 날씨 Open-Meteo.</div>
+  </div>
+</div>
+<div id="toast" class="card"></div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="sun.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
