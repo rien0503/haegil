@@ -1,6 +1,11 @@
 {
 const $ = (id) => document.getElementById(id);
-const DEMO = new URLSearchParams(location.search).has('demo');
+const Q = new URLSearchParams(location.search);
+const DEMO = Q.has('demo');
+// ?at=lat,lng&date=YYYY-MM-DD&time=HH:MM&name=..  opens a given place/time; &shot hides the UI (report screenshots)
+const SHOT = Q.has('shot');
+const AT = (() => { const a = (Q.get('at') || '').split(',').map(Number); return a.length === 2 && a.every(isFinite) ? { lat: a[0], lng: a[1], name: Q.get('name') || '선택한 지점' } : null; })();
+if (SHOT) document.documentElement.classList.add('shot');
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const DEFAULT = { lng: 126.9779, lat: 37.5663, name: '서울시청' };
 
@@ -8,7 +13,7 @@ let saved = null;
 try { saved = JSON.parse(localStorage.getItem('haegil.loc')); } catch (e) {}
 
 const state = {
-  loc: saved || DEFAULT,
+  loc: AT || saved || DEFAULT,
   day: startOfDay(new Date()),
   minutes: minutesOf(new Date()),
   times: null,
@@ -131,6 +136,7 @@ map.on('load', () => {
   update();
 });
 function layoutPadding() {
+  if (SHOT) { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); drawSun(); return; }
   const top = $('top').getBoundingClientRect().bottom, bottom = innerHeight - $('sheet').getBoundingClientRect().top;
   for (const c of ['top-right', 'top-left']) document.querySelector(`.maplibregl-ctrl-${c}`).style.top = `${top}px`;
   map.setPadding({ top: top + 10, bottom: bottom + 10, left: 0, right: 0 });
@@ -318,7 +324,7 @@ function paintTrack() {
 
 function setLoc(loc, fly = true) {
   state.loc = loc;
-  try { localStorage.setItem('haegil.loc', JSON.stringify(loc)); } catch (e) {}
+  if (!SHOT && !AT) { try { localStorage.setItem('haegil.loc', JSON.stringify(loc)); } catch (e) {} }
   pin.setLngLat([loc.lng, loc.lat]);
   if (fly) map.flyTo({ center: [loc.lng, loc.lat], zoom: Math.max(map.getZoom(), 16), essential: true });
   update();
@@ -396,8 +402,16 @@ document.addEventListener('visibilitychange', () => {
   renderNext(); map.resize(); map.triggerRepaint();
 });
 addEventListener('pageshow', (e) => { if (e.persisted) { renderNext(); map.resize(); } });
-if (!saved && !DEMO) locate(true);
-if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (Q.get('date')) { const [y, m, d] = Q.get('date').split('-').map(Number); if (d) { state.day = new Date(y, m - 1, d); state.followNow = false; } }
+if (/^\d{1,2}:\d{2}$/.test(Q.get('time') || '')) { const [h, mi] = Q.get('time').split(':').map(Number); state.minutes = h * 60 + mi; }
+if (Q.get('zoom')) map.setZoom(+Q.get('zoom'));
+if (Q.get('bearing')) map.setBearing(+Q.get('bearing'));
+if (Q.get('pitch')) map.setPitch(+Q.get('pitch'));
+if (SHOT) { // signal readiness to the report tool once tiles and shadows are drawn
+  map.once('load', () => setTimeout(() => map.once('idle', () => setTimeout(() => { window.__ready = true; }, 600)), 400));
+}
+if (!saved && !DEMO && !AT && !SHOT) locate(true);
+if ('serviceWorker' in navigator && !DEMO && !SHOT) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // ---------- tap the map to hide / show the bottom panel ----------
 let suppressTap = false, tapT = null;
@@ -597,5 +611,38 @@ $('cCal').addEventListener('click', () => {
   const off = Math.round(diff(p.azimuth, cmp.raw) * 10) / 10;
   setOffset(off); cmp.heading = norm(cmp.raw + off); applyCompass();
   toast(`실제 해 기준으로 나침반을 맞췄어요 (보정 ${off > 0 ? '+' : ''}${off}°)`, 3000);
+});
+
+// ---------- import plans from a code (made by the report tool) ----------
+// format: HAEGIL1.<base64url(utf-8 JSON [[name, lat, lng, 'YYYY-MM-DD', 'HH:MM', memo], ...])>
+function decodePlans(text) {
+  const m = String(text).match(/HAEGIL1\.([A-Za-z0-9_-]+)/);
+  if (!m) throw new Error('코드를 찾지 못했어요.');
+  const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+  const arr = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+  if (!Array.isArray(arr)) throw new Error('형식이 맞지 않아요.');
+  return arr.map((r) => ({ name: String(r[0] || '이름 없는 장소').slice(0, 60), lat: +r[1], lng: +r[2], date: String(r[3]), time: String(r[4]).slice(0, 5), memo: String(r[5] || '').slice(0, 1000) }))
+    .filter((p) => isFinite(p.lat) && isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && /^\d{2}:\d{2}$/.test(p.time));
+}
+let pending = null;
+$('importBtn').addEventListener('click', () => { $('impText').value = ''; $('impMsg').textContent = ''; $('impOk').textContent = '확인'; pending = null; $('imp').classList.add('on'); setTimeout(() => $('impText').focus(), 50); });
+$('impCancel').addEventListener('click', () => $('imp').classList.remove('on'));
+$('imp').addEventListener('click', (e) => { if (e.target === $('imp')) $('imp').classList.remove('on'); });
+$('impForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!pending) {
+    try { pending = decodePlans($('impText').value); } catch (err) { $('impMsg').textContent = '코드를 읽을 수 없어요. 처음부터 끝까지 다 복사했는지 확인해 주세요.'; return; }
+    const fresh = pending.filter((p) => !plans.some((q) => q.name === p.name && q.date === p.date && q.time === p.time && Math.abs(q.lat - p.lat) < 1e-5 && Math.abs(q.lng - p.lng) < 1e-5));
+    const dup = pending.length - fresh.length; pending = fresh;
+    if (!fresh.length) { $('impMsg').textContent = dup ? '이미 모두 저장된 계획이에요.' : '추가할 계획이 없어요.'; pending = null; return; }
+    $('impMsg').innerHTML = `<b>${fresh.length}개</b>를 추가할까요?${dup ? ` (이미 있는 ${dup}개는 건너뜀)` : ''}<br>` + fresh.map((p) => `· ${esc(p.date.slice(5).replace('-', '/'))} ${esc(p.time)} ${esc(p.name)}`).join('<br>');
+    $('impOk').textContent = `${fresh.length}개 추가`;
+    return;
+  }
+  for (const p of pending) plans.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...p });
+  savePlans(); prunePlans(); renderPlans();
+  toast(`계획 ${pending.length}개를 추가했어요`, 2000);
+  pending = null; $('imp').classList.remove('on');
 });
 }
