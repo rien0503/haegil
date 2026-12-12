@@ -414,11 +414,12 @@ $('peek').addEventListener('click', () => toggleSheet(false));
 const PKEY = 'haegil.plans';
 let plans = [];
 try { plans = JSON.parse(localStorage.getItem(PKEY)) || []; } catch (e) { plans = []; }
-// a plan disappears 72 hours after its shooting time
-const KEEP_MS = 72 * 3600000;
+// a plan disappears 48 hours after the midnight that ends its date
+const KEEP_MS = 48 * 3600000;
+const planExpiry = (pl) => { const [y, m, d] = pl.date.split('-').map(Number); return new Date(y, m - 1, d + 1).getTime() + KEEP_MS; };
 const planTime = (pl) => { const [y, m, d] = pl.date.split('-').map(Number), [hh, mm] = pl.time.split(':').map(Number); return new Date(y, m - 1, d, hh, mm).getTime(); };
 function prunePlans() {
-  const now = Date.now(), keep = plans.filter((pl) => !(planTime(pl) + KEEP_MS < now));
+  const now = Date.now(), keep = plans.filter((pl) => planExpiry(pl) > now);
   if (keep.length !== plans.length) { plans = keep; savePlans(); }
 }
 const savePlans = () => { try { localStorage.setItem(PKEY, JSON.stringify(plans)); } catch (e) { toast('저장 공간에 쓸 수 없어요.'); } };
@@ -461,7 +462,7 @@ function renderPlans() {
     const yr = y !== new Date().getFullYear() ? `${y}년 ` : '';
     return `<section class="day${g.date < today ? ' past' : ''}"><h3>${yr}${m}월 ${d}일 (${WD[dt.getDay()]})${tag ? `<em>${tag}</em>` : ''}</h3>`
       + g.items.map((p) => {
-        const P = planPhase(p), left = planTime(p) + KEEP_MS - Date.now();
+        const P = planPhase(p), left = planExpiry(p) - Date.now();
         const gone = planTime(p) < Date.now() ? `<span class="tag" style="background:rgba(255,255,255,.1);color:var(--dim)">${left >= 48 * 3600000 ? `${Math.floor(left / 86400000)}일` : `${Math.max(1, Math.ceil(left / 3600000))}시간`} 뒤 자동 삭제</span>` : '';
         return `<div class="item" data-id="${esc(p.id)}">
           <button class="go"><b>${esc(p.name)}</b><span>${esc(p.time)}</span><span class="tag" style="background:${P.bg};color:${P.fg}">${P.label}</span>${gone}${p.memo ? `<p>${esc(p.memo)}</p>` : ''}</button>
