@@ -390,6 +390,7 @@ setInterval(() => { renderNext(); }, 30000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (state.followNow && ymd(state.day) !== ymd(new Date())) goNow();
+  if (typeof prunePlans === 'function') { prunePlans(); if (document.body.classList.contains('drawer')) renderPlans(); }
   renderNext(); map.resize(); map.triggerRepaint();
 });
 addEventListener('pageshow', (e) => { if (e.persisted) { renderNext(); map.resize(); } });
@@ -413,6 +414,13 @@ $('peek').addEventListener('click', () => toggleSheet(false));
 const PKEY = 'haegil.plans';
 let plans = [];
 try { plans = JSON.parse(localStorage.getItem(PKEY)) || []; } catch (e) { plans = []; }
+// a plan disappears 72 hours after its shooting time
+const KEEP_MS = 72 * 3600000;
+const planTime = (pl) => { const [y, m, d] = pl.date.split('-').map(Number), [hh, mm] = pl.time.split(':').map(Number); return new Date(y, m - 1, d, hh, mm).getTime(); };
+function prunePlans() {
+  const now = Date.now(), keep = plans.filter((pl) => !(planTime(pl) + KEEP_MS < now));
+  if (keep.length !== plans.length) { plans = keep; savePlans(); }
+}
 const savePlans = () => { try { localStorage.setItem(PKEY, JSON.stringify(plans)); } catch (e) { toast('저장 공간에 쓸 수 없어요.'); } };
 const hm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -420,6 +428,7 @@ const WD = ['일', '월', '화', '수', '목', '금', '토'];
 function openDrawer(open) {
   document.body.classList.toggle('drawer', open);
   if (open) {
+    prunePlans();
     $('addInfo').textContent = `${state.loc.name || '선택한 지점'} · ${ymd(state.day).replace(/-/g, '.')} ${hm(state.minutes)}`;
     renderPlans();
   }
@@ -433,6 +442,8 @@ function planPhase(pl) {
   const ph = Sun.phase(Sun.position(new Date(y, m - 1, d, hh, mm), pl.lat, pl.lng).altitude);
   return PHASE[ph];
 }
+prunePlans();
+setInterval(prunePlans, 3600000);
 function renderPlans() {
   const box = $('plans');
   if (!plans.length) {
@@ -450,9 +461,10 @@ function renderPlans() {
     const yr = y !== new Date().getFullYear() ? `${y}년 ` : '';
     return `<section class="day${g.date < today ? ' past' : ''}"><h3>${yr}${m}월 ${d}일 (${WD[dt.getDay()]})${tag ? `<em>${tag}</em>` : ''}</h3>`
       + g.items.map((p) => {
-        const P = planPhase(p);
+        const P = planPhase(p), left = planTime(p) + KEEP_MS - Date.now();
+        const gone = planTime(p) < Date.now() ? `<span class="tag" style="background:rgba(255,255,255,.1);color:var(--dim)">${left >= 48 * 3600000 ? `${Math.floor(left / 86400000)}일` : `${Math.max(1, Math.ceil(left / 3600000))}시간`} 뒤 자동 삭제</span>` : '';
         return `<div class="item" data-id="${esc(p.id)}">
-          <button class="go"><b>${esc(p.name)}</b><span>${esc(p.time)}</span><span class="tag" style="background:${P.bg};color:${P.fg}">${P.label}</span>${p.memo ? `<p>${esc(p.memo)}</p>` : ''}</button>
+          <button class="go"><b>${esc(p.name)}</b><span>${esc(p.time)}</span><span class="tag" style="background:${P.bg};color:${P.fg}">${P.label}</span>${gone}${p.memo ? `<p>${esc(p.memo)}</p>` : ''}</button>
           <button class="ic more" aria-label="메모·수정"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
           <button class="ic del" aria-label="삭제"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
         </div>`;
