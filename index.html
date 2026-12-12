@@ -6,6 +6,7 @@
 <title>해길</title>
 <meta name="description" content="내 위치의 일출·일몰 방향, 골든아워·블루아워, 3D 건물 그림자를 시간대별로 보여주는 촬영 계획 지도">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="해길">
@@ -18,10 +19,10 @@
 :root{--panel:rgba(18,21,40,.86);--ink:#f4f1ea;--dim:#a9adc4;--gold:#ffb23e;--sunset:#ff6a3d;--blue:#5b82ff;--line:rgba(255,255,255,.12);
   --st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom)}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;overflow:hidden;background:#14182e;color:var(--ink);
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;-webkit-text-size-adjust:100%;background:#14182e;color:var(--ink);
   font:15px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
-#map{position:fixed;inset:0}
-#tint{position:fixed;inset:0;pointer-events:none;mix-blend-mode:multiply;transition:background-color .25s}
+#map{position:fixed;top:0;left:0;right:0;bottom:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+#tint{position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none;mix-blend-mode:multiply;transition:background-color .25s}
 button,input{font:inherit;color:inherit}
 button{background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
 button:active{background:rgba(255,255,255,.18)}
@@ -48,7 +49,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-o
 .chip.g{background:rgba(255,178,62,.18);color:#ffd08a}.chip.b{background:rgba(91,130,255,.2);color:#b3c4ff}
 
 #sheet{position:fixed;left:0;right:0;bottom:0;padding:8px 14px calc(var(--sb) + 12px);border-radius:20px 20px 0 0;max-width:640px;margin:0 auto;
-  max-height:70vh;overflow-y:auto}
+  max-height:70vh;max-height:70dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 #grab{display:block;margin:0 auto 4px;width:60px;min-height:22px;border:0;background:none;padding:0}
 #grab::before{content:"";display:block;margin:auto;width:38px;height:5px;border-radius:3px;background:rgba(255,255,255,.3)}
 #now{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}

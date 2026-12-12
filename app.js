@@ -21,7 +21,8 @@ const state = {
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
 function minutesOf(d) { return d.getHours() * 60 + d.getMinutes(); }
 function selDate() { const d = new Date(state.day); d.setMinutes(state.minutes); return d; }
-const fmt = (d) => d ? d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '--:--';
+// manual HH:MM: Safari can print "24:05" or add 오전/오후 with toLocaleTimeString
+const fmt = (d) => d ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '--:--';
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dirName = (az) => ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'][Math.round(az / 22.5) % 16];
@@ -321,7 +322,10 @@ function setLoc(loc, fly = true) {
 
 // ---------- controls ----------
 $('slider').addEventListener('input', (e) => { state.minutes = +e.target.value; update(true); });
-$('date').addEventListener('change', (e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split('-').map(Number); state.day = new Date(y, m - 1, d); update(); });
+const onDate = (e) => { if (!e.target.value || e.target.value === ymd(state.day)) return; const [y, m, d] = e.target.value.split('-').map(Number); state.day = new Date(y, m - 1, d); update(); };
+// iOS fires input while the wheel spins and change when it closes
+$('date').addEventListener('input', onDate);
+$('date').addEventListener('change', onDate);
 const shiftDay = (n) => { const d = new Date(state.day); d.setDate(d.getDate() + n); state.day = startOfDay(d); update(); };
 $('prev').addEventListener('click', () => shiftDay(-1));
 $('nextd').addEventListener('click', () => shiftDay(1));
@@ -379,6 +383,12 @@ $('results').addEventListener('click', (e) => {
 
 if (DEMO) window._map = map;
 setInterval(() => { renderNext(); }, 30000);
+// iOS freezes home-screen apps in the background; refresh when coming back
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  renderNext(); map.resize(); map.triggerRepaint();
+});
+addEventListener('pageshow', (e) => { if (e.persisted) { renderNext(); map.resize(); } });
 if (!saved && !DEMO) locate(true);
 if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
