@@ -1,5 +1,5 @@
 // App shell cache; map tiles and weather always come from the network.
-const CACHE = 'haegil-v2';
+const CACHE = 'haegil-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'sun.js', 'manifest.json', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'icons/icon-180.png'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

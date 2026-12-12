@@ -16,6 +16,7 @@ const state = {
   weather: null,
   wxKey: '',
   playing: null,
+  followNow: true, // stay on today's date when the app is reopened
 };
 
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
@@ -266,6 +267,7 @@ function update(skipWx) {
     if (!skipWx) loadWeather();
     const d = selDate(), p = Sun.position(d, lat, lng), ph = Sun.phase(p.altitude), P = PHASE[ph];
     $('clock').textContent = fmt(d);
+    $('peek').textContent = `${fmt(d)} · ${P.label}  ⌃`;
     $('phase').textContent = P.label; $('phase').style.background = P.bg; $('phase').style.color = P.fg;
     const shadowX = p.altitude > 0.5 ? `그림자 길이 = 높이 × ${(1 / Math.tan(p.altitude * Math.PI / 180)).toFixed(1)}` : '그림자 없음 (해가 지평선 아래)';
     $('pos').textContent = `해 고도 ${p.altitude.toFixed(1)}° · 방위 ${Math.round(p.azimuth)}° (${dirName(p.azimuth)}) · ${shadowX}`;
@@ -322,14 +324,15 @@ function setLoc(loc, fly = true) {
 
 // ---------- controls ----------
 $('slider').addEventListener('input', (e) => { state.minutes = +e.target.value; update(true); });
-const onDate = (e) => { if (!e.target.value || e.target.value === ymd(state.day)) return; const [y, m, d] = e.target.value.split('-').map(Number); state.day = new Date(y, m - 1, d); update(); };
+const onDate = (e) => { if (!e.target.value || e.target.value === ymd(state.day)) return; const [y, m, d] = e.target.value.split('-').map(Number); state.day = new Date(y, m - 1, d); state.followNow = false; update(); };
 // iOS fires input while the wheel spins and change when it closes
 $('date').addEventListener('input', onDate);
 $('date').addEventListener('change', onDate);
-const shiftDay = (n) => { const d = new Date(state.day); d.setDate(d.getDate() + n); state.day = startOfDay(d); update(); };
+const shiftDay = (n) => { const d = new Date(state.day); d.setDate(d.getDate() + n); state.day = startOfDay(d); state.followNow = false; update(); };
 $('prev').addEventListener('click', () => shiftDay(-1));
 $('nextd').addEventListener('click', () => shiftDay(1));
-$('nowBtn').addEventListener('click', () => { const n = new Date(); state.day = startOfDay(n); state.minutes = minutesOf(n); update(); });
+const goNow = () => { const n = new Date(); state.day = startOfDay(n); state.minutes = minutesOf(n); state.followNow = true; update(); };
+$('nowBtn').addEventListener('click', goNow);
 $('play').addEventListener('click', () => {
   if (state.playing) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
   $('play').textContent = '❚❚';
@@ -352,7 +355,7 @@ $('locate').addEventListener('click', () => locate(false));
 
 // long-press on the map moves the reference point
 let lp = null;
-map.on('touchstart', (e) => { if (e.originalEvent.touches.length !== 1) return; const ll = e.lngLat; lp = setTimeout(() => { setLoc({ lng: ll.lng, lat: ll.lat, name: '선택한 지점' }, false); toast('기준점을 옮겼어요'); }, 650); });
+map.on('touchstart', (e) => { if (e.originalEvent.touches.length !== 1) return; const ll = e.lngLat; lp = setTimeout(() => { suppressTap = true; setTimeout(() => (suppressTap = false), 900); setLoc({ lng: ll.lng, lat: ll.lat, name: '선택한 지점' }, false); toast('기준점을 옮겼어요'); }, 650); });
 ['touchend', 'touchmove', 'movestart'].forEach((ev) => map.on(ev, () => clearTimeout(lp)));
 map.on('contextmenu', (e) => setLoc({ lng: e.lngLat.lng, lat: e.lngLat.lat, name: '선택한 지점' }, false));
 
@@ -386,9 +389,123 @@ setInterval(() => { renderNext(); }, 30000);
 // iOS freezes home-screen apps in the background; refresh when coming back
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
+  if (state.followNow && ymd(state.day) !== ymd(new Date())) goNow();
   renderNext(); map.resize(); map.triggerRepaint();
 });
 addEventListener('pageshow', (e) => { if (e.persisted) { renderNext(); map.resize(); } });
 if (!saved && !DEMO) locate(true);
 if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------- tap the map to hide / show the bottom panel ----------
+let suppressTap = false, tapT = null;
+function toggleSheet(hide) {
+  $('sheet').classList.toggle('hide', hide);
+}
+map.on('click', () => {
+  if (suppressTap) { suppressTap = false; return; }
+  if ($('results').style.display === 'block') { $('results').style.display = 'none'; return; }
+  if (tapT) { clearTimeout(tapT); tapT = null; return; } // second tap of a double-tap zoom
+  tapT = setTimeout(() => { tapT = null; toggleSheet(); }, 280);
+});
+$('peek').addEventListener('click', () => toggleSheet(false));
+
+// ---------- shooting plans (saved on this device) ----------
+const PKEY = 'haegil.plans';
+let plans = [];
+try { plans = JSON.parse(localStorage.getItem(PKEY)) || []; } catch (e) { plans = []; }
+const savePlans = () => { try { localStorage.setItem(PKEY, JSON.stringify(plans)); } catch (e) { toast('저장 공간에 쓸 수 없어요.'); } };
+const hm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+function openDrawer(open) {
+  document.body.classList.toggle('drawer', open);
+  if (open) {
+    $('addInfo').textContent = `${state.loc.name || '선택한 지점'} · ${ymd(state.day).replace(/-/g, '.')} ${hm(state.minutes)}`;
+    renderPlans();
+  }
+}
+$('menu').addEventListener('click', () => openDrawer(true));
+$('dClose').addEventListener('click', () => openDrawer(false));
+$('scrim').addEventListener('click', () => openDrawer(false));
+
+function planPhase(pl) {
+  const [y, m, d] = pl.date.split('-').map(Number), [hh, mm] = pl.time.split(':').map(Number);
+  const ph = Sun.phase(Sun.position(new Date(y, m - 1, d, hh, mm), pl.lat, pl.lng).altitude);
+  return PHASE[ph];
+}
+function renderPlans() {
+  const box = $('plans');
+  if (!plans.length) {
+    box.innerHTML = '<div class="empty">아직 저장한 계획이 없어요.<br>지도에서 장소와 시간을 맞춘 뒤 위의 저장 버튼을 누르세요.</div>';
+    return;
+  }
+  const today = ymd(new Date()), tmr = ymd(new Date(Date.now() + 86400000));
+  const sorted = plans.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const groups = [];
+  for (const p of sorted) { const g = groups[groups.length - 1]; if (g && g.date === p.date) g.items.push(p); else groups.push({ date: p.date, items: [p] }); }
+  box.innerHTML = groups.map((g) => {
+    const [y, m, d] = g.date.split('-').map(Number), dt = new Date(y, m - 1, d);
+    const days = Math.round((dt - startOfDay(new Date())) / 86400000);
+    const tag = g.date === today ? '오늘' : g.date === tmr ? '내일' : days > 0 ? `D-${days}` : '';
+    const yr = y !== new Date().getFullYear() ? `${y}년 ` : '';
+    return `<section class="day${g.date < today ? ' past' : ''}"><h3>${yr}${m}월 ${d}일 (${WD[dt.getDay()]})${tag ? `<em>${tag}</em>` : ''}</h3>`
+      + g.items.map((p) => {
+        const P = planPhase(p);
+        return `<div class="item" data-id="${esc(p.id)}">
+          <button class="go"><b>${esc(p.name)}</b><span>${esc(p.time)}</span><span class="tag" style="background:${P.bg};color:${P.fg}">${P.label}</span>${p.memo ? `<p>${esc(p.memo)}</p>` : ''}</button>
+          <button class="ic more" aria-label="메모·수정"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+          <button class="ic del" aria-label="삭제"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
+        </div>`;
+      }).join('') + '</section>';
+  }).join('');
+}
+$('plans').addEventListener('click', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const p = plans.find((x) => x.id === it.dataset.id); if (!p) return;
+  if (e.target.closest('.del')) {
+    const idx = plans.indexOf(p); plans.splice(idx, 1); savePlans(); renderPlans();
+    undoToast(`'${p.name}' 삭제됨`, () => { plans.splice(idx, 0, p); savePlans(); renderPlans(); });
+  } else if (e.target.closest('.more')) {
+    openDlg(p);
+  } else {
+    const [y, m, d] = p.date.split('-').map(Number), [hh, mm] = p.time.split(':').map(Number);
+    state.day = new Date(y, m - 1, d); state.minutes = hh * 60 + mm; state.followNow = false;
+    openDrawer(false); toggleSheet(false);
+    setLoc({ lng: p.lng, lat: p.lat, name: p.name });
+  }
+});
+
+function undoToast(msg, undo) {
+  const t = $('toast');
+  t.innerHTML = `${esc(msg)}<button type="button">되돌리기</button>`;
+  t.style.display = 'block';
+  t.querySelector('button').onclick = () => { undo(); t.style.display = 'none'; };
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = 'none'), 5000);
+}
+
+let editing = null;
+function openDlg(p) {
+  editing = p || null;
+  $('dlgTitle').textContent = p ? '계획 수정 · 메모' : '계획 저장';
+  $('fName').value = p ? p.name : (state.loc.name && state.loc.name !== '선택한 지점' && state.loc.name !== '내 위치' ? state.loc.name : '');
+  $('fDate').value = p ? p.date : ymd(state.day);
+  $('fTime').value = p ? p.time : hm(state.minutes);
+  $('fMemo').value = p ? p.memo || '' : '';
+  $('dlg').classList.add('on');
+  setTimeout(() => (p ? $('fMemo') : $('fName')).focus(), 50);
+}
+const closeDlg = () => { $('dlg').classList.remove('on'); editing = null; };
+$('addPlan').addEventListener('click', () => openDlg(null));
+$('fCancel').addEventListener('click', closeDlg);
+$('dlg').addEventListener('click', (e) => { if (e.target === $('dlg')) closeDlg(); });
+$('dlgForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = { name: $('fName').value.trim() || '이름 없는 장소', date: $('fDate').value, time: $('fTime').value.slice(0, 5), memo: $('fMemo').value.trim() };
+  if (!v.date || !v.time) return;
+  if (editing) Object.assign(editing, v);
+  else plans.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), lng: state.loc.lng, lat: state.loc.lat, ...v });
+  const was = !!editing;
+  savePlans(); closeDlg(); renderPlans();
+  toast(was ? '수정했어요' : '계획에 저장했어요', 1500);
+});
 }
