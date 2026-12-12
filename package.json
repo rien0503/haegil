@@ -7,7 +7,7 @@
     "doc": "docs"
   },
   "scripts": {
-    "test": "node --test test/sun.test.js"
+    "test": "node --test test/sun.test.js test/parse.test.js"
   },
   "keywords": [],
   "author": "",

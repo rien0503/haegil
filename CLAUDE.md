@@ -3,7 +3,7 @@
 Sun-path map PWA for photo planning, hosted on GitHub Pages from `main` (root). Owner uses an iPhone (iOS 18) home-screen install.
 Talk to the owner in Korean.
 
-- `sun.js` — NOAA sun position/events + shadow geometry. Tests: `node --test test/sun.test.js`.
+- `sun.js` — NOAA sun position/events + shadow geometry. `parse.js` — free-text plan parser (menu → 가져오기). Tests: `node --test test/sun.test.js test/parse.test.js`.
 - `app.js` / `index.html` — MapLibre + OpenFreeMap liberty style; plans live in the phone's localStorage (`haegil.plans`).
 - Bump the cache name in `sw.js` on every release so the installed app picks up changes.
 - Local UI checks: serve the repo and open `index.html?demo` (fake buildings, no tiles needed).

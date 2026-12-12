@@ -625,24 +625,124 @@ function decodePlans(text) {
   return arr.map((r) => ({ name: String(r[0] || '이름 없는 장소').slice(0, 60), lat: +r[1], lng: +r[2], date: String(r[3]), time: String(r[4]).slice(0, 5), memo: String(r[5] || '').slice(0, 1000) }))
     .filter((p) => isFinite(p.lat) && isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && /^\d{2}:\d{2}$/.test(p.time));
 }
-let pending = null;
-$('importBtn').addEventListener('click', () => { $('impText').value = ''; $('impMsg').textContent = ''; $('impOk').textContent = '확인'; pending = null; $('imp').classList.add('on'); setTimeout(() => $('impText').focus(), 50); });
-$('impCancel').addEventListener('click', () => $('imp').classList.remove('on'));
-$('imp').addEventListener('click', (e) => { if (e.target === $('imp')) $('imp').classList.remove('on'); });
-$('impForm').addEventListener('submit', (e) => {
+let pending = null; // plans waiting for confirmation
+const impOpen = (on) => $('imp').classList.toggle('on', on);
+$('importBtn').addEventListener('click', () => { $('impText').value = ''; $('impMsg').textContent = ''; $('impOk').textContent = '읽기'; pending = null; impOpen(true); setTimeout(() => $('impText').focus(), 50); });
+$('impCancel').addEventListener('click', () => impOpen(false));
+$('imp').addEventListener('click', (e) => { if (e.target === $('imp')) impOpen(false); });
+$('impText').addEventListener('input', () => { if (pending) { pending = null; $('impOk').textContent = '읽기'; $('impMsg').textContent = ''; } });
+$('impFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const buf = await f.arrayBuffer();
+  let txt = new TextDecoder('utf-8').decode(buf);
+  if (txt.includes('�')) { try { txt = new TextDecoder('euc-kr').decode(buf); } catch (err) {} } // Korean Excel CSV
+  $('impText').value = txt.replace(/^﻿/, ''); e.target.value = '';
+  pending = null; $('impForm').requestSubmit();
+});
+
+// how much of `want` shows up in `got` (shared 2-letter pieces), so "남산타워" accepts "남산서울타워" but not "청담동"
+function nameMatch(want, got) {
+  const norm = (x) => String(x || '').replace(/\s+/g, '').toLowerCase();
+  want = norm(want); got = norm(got);
+  if (!want || !got) return false;
+  if (got.includes(want) || want.includes(got)) return true;
+  const grams = (x) => { const g = new Set(); for (let i = 0; i < x.length - 1; i++) g.add(x.slice(i, i + 2)); return g; };
+  const a = grams(want), bset = grams(got); let hit = 0; a.forEach((g) => bset.has(g) && hit++);
+  return a.size > 0 && hit / a.size >= 0.5;
+}
+async function geocodeOne(q) {
+  const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lat=${state.loc.lat}&lon=${state.loc.lng}`;
+  for (let k = 0; k < 3; k++) {
+    try {
+      const r = await fetch(u);
+      if (r.ok) {
+        const first = q.split(' ')[0];
+        const f = (await r.json()).features.find((x) => nameMatch(first, x.properties.name));
+        if (!f) return null;
+        const p = f.properties;
+        return { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], found: [p.name, p.district || p.city, p.state].filter(Boolean).join(', ') };
+      }
+    } catch (e) {}
+    await new Promise((ok) => setTimeout(ok, 800 * (k + 1)));
+  }
+  return null;
+}
+// "반포한강공원 24-70 삼각대": try the longest leading words that find a matching place.
+// Without a separator the leftover words become memo; with one, the written place name is kept.
+async function locate1(it) {
+  const words = it.place.split(' '), n = Math.min(4, words.length);
+  for (let k = n; k >= 1; k--) {
+    const g = await geocodeOne(words.slice(0, k).join(' '));
+    if (!g) continue;
+    if (!it.placeGuess) return { ...g, place: it.place, memo: it.memo };
+    return { ...g, place: words.slice(0, k).join(' '), memo: [words.slice(k).join(' '), it.memo].filter(Boolean).join(' ') };
+  }
+  return null;
+}
+function whenOf(p) {
+  if (p.time || p.lat == null) return p.time;
+  const [y, m, d] = p.date.split('-').map(Number), t = Sun.times(new Date(y, m - 1, d), p.lat, p.lng)[p.timeKey];
+  return t ? fmt(t) : null;
+}
+function renderPending(skipped) {
+  const ok = pending.filter((p) => p.lat != null && p.time);
+  $('impMsg').innerHTML = pending.map((p, i) => {
+    const bad = p.lat == null;
+    const key = p.timeKey ? ` (${p.timeKey === 'sunset' ? '일몰' : '일출'})` : '';
+    return `<div class="prow${bad ? ' bad' : ''}"><div><b>${esc(p.date.slice(5).replace('-', '/'))} ${esc(p.time || '--:--')}${key} ${esc(p.name)}</b>
+      <small>${bad ? '위치를 찾지 못했어요 → 지도에서 지정해 주세요' : esc(p.found || '지도에서 지정한 위치')}${p.memo ? ` · 메모: ${esc(p.memo)}` : ''}</small></div>
+      <button type="button" data-pick="${i}">${bad ? '지도에서 지정' : '위치 확인'}</button></div>`;
+  }).join('') + (skipped || []).map((s) => `<div class="skip">건너뜀: ${esc(s.line)} — ${esc(s.reason)}</div>`).join('');
+  $('impOk').textContent = ok.length ? `${ok.length}개 추가` : '읽기';
+  $('impOk').disabled = !ok.length;
+}
+let lastSkipped = [];
+$('impMsg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pick]'); if (!b) return;
+  const p = pending[+b.dataset.pick];
+  impOpen(false); openDrawer(false); toggleSheet(false);
+  document.body.classList.add('picking'); $('pickName').textContent = `${p.name} 위치`;
+  map.jumpTo({ center: p.lat != null ? [p.lng, p.lat] : map.getCenter(), zoom: 16 });
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  const done = (save) => {
+    document.body.classList.remove('picking');
+    if (save) { const c = map.getCenter(); p.lat = c.lat; p.lng = c.lng; p.found = '지도에서 지정한 위치'; p.time = whenOf(p); }
+    toggleSheet(false); layoutPadding(); openDrawer(true); impOpen(true); renderPending(lastSkipped);
+  };
+  $('pickOk').onclick = () => done(true); $('pickCancel').onclick = () => done(false);
+});
+
+$('impForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!pending) {
-    try { pending = decodePlans($('impText').value); } catch (err) { $('impMsg').textContent = '코드를 읽을 수 없어요. 처음부터 끝까지 다 복사했는지 확인해 주세요.'; return; }
-    const fresh = pending.filter((p) => !plans.some((q) => q.name === p.name && q.date === p.date && q.time === p.time && Math.abs(q.lat - p.lat) < 1e-5 && Math.abs(q.lng - p.lng) < 1e-5));
-    const dup = pending.length - fresh.length; pending = fresh;
-    if (!fresh.length) { $('impMsg').textContent = dup ? '이미 모두 저장된 계획이에요.' : '추가할 계획이 없어요.'; pending = null; return; }
-    $('impMsg').innerHTML = `<b>${fresh.length}개</b>를 추가할까요?${dup ? ` (이미 있는 ${dup}개는 건너뜀)` : ''}<br>` + fresh.map((p) => `· ${esc(p.date.slice(5).replace('-', '/'))} ${esc(p.time)} ${esc(p.name)}`).join('<br>');
-    $('impOk').textContent = `${fresh.length}개 추가`;
+  if (pending) { // second press: add
+    const ok = pending.filter((p) => p.lat != null && p.time);
+    for (const p of ok) plans.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: p.name, lat: p.lat, lng: p.lng, date: p.date, time: p.time, memo: p.memo || '' });
+    savePlans(); prunePlans(); renderPlans();
+    toast(`계획 ${ok.length}개를 추가했어요`, 2000);
+    pending = null; $('impOk').disabled = false; impOpen(false);
     return;
   }
-  for (const p of pending) plans.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...p });
-  savePlans(); prunePlans(); renderPlans();
-  toast(`계획 ${pending.length}개를 추가했어요`, 2000);
-  pending = null; $('imp').classList.remove('on');
+  const text = $('impText').value;
+  const isDup = (p) => plans.some((q) => q.name === p.name && q.date === p.date && q.time === p.time && Math.abs(q.lat - p.lat) < 1e-4 && Math.abs(q.lng - p.lng) < 1e-4);
+  if (/HAEGIL1\./.test(text)) { // code from Claude's report
+    let list; try { list = decodePlans(text); } catch (err) { $('impMsg').textContent = '코드를 읽을 수 없어요. 처음부터 끝까지 다 복사했는지 확인해 주세요.'; return; }
+    const fresh = list.filter((p) => !isDup(p));
+    if (!fresh.length) { $('impMsg').textContent = list.length ? '이미 모두 저장된 계획이에요.' : '추가할 계획이 없어요.'; return; }
+    pending = fresh.map((p) => ({ ...p, found: '계획서 코드' }));
+    renderPending(lastSkipped = list.length > fresh.length ? [{ line: `이미 있는 계획 ${list.length - fresh.length}개`, reason: '중복' }] : []);
+    return;
+  }
+  const { items, skipped } = PlanText.parsePlanText(text);
+  if (!items.length) { $('impMsg').innerHTML = skipped.length ? skipped.map((s) => `<div class="skip">${esc(s.line)} — ${esc(s.reason)}</div>`).join('') : '읽을 수 있는 계획이 없어요. 한 줄에 날짜, 시간, 장소를 적어 주세요.'; return; }
+  $('impOk').disabled = true; $('impMsg').textContent = `장소 찾는 중… 0/${items.length}`;
+  const out = [];
+  for (const [i, it] of items.entries()) {
+    const g = await locate1(it);
+    const p = { name: g ? g.place : it.place, date: it.date, time: it.time, timeKey: it.timeKey, memo: g ? g.memo : it.memo, lat: g ? g.lat : null, lng: g ? g.lng : null, found: g ? g.found : '' };
+    p.time = whenOf(p); out.push(p);
+    $('impMsg').textContent = `장소 찾는 중… ${i + 1}/${items.length}`;
+  }
+  pending = out.filter((p) => p.lat == null || !isDup(p));
+  $('impOk').disabled = false; renderPending(lastSkipped = skipped);
 });
 }
