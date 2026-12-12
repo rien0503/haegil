@@ -111,6 +111,8 @@ map.on('load', () => {
     } };
   if (bldSource.sourceLayer) bldLayerArgs['source-layer'] = bldSource.sourceLayer;
   map.addLayer(bldLayerArgs, firstSymbol);
+  map.addSource('cone', { type: 'geojson', data: empty() });
+  map.addLayer({ id: 'cone', type: 'fill', source: 'cone', paint: { 'fill-color': '#ffd23e', 'fill-opacity': 0.22 } }, firstSymbol);
   map.addLayer({ id: 'sun-lines', type: 'line', source: 'sun', filter: ['==', ['geometry-type'], 'LineString'],
     layout: { 'line-cap': 'round' },
     paint: { 'line-color': ['get', 'c'], 'line-width': ['get', 'w'], 'line-dasharray': [2, 1.5], 'line-opacity': ['get', 'o'] } });
@@ -279,7 +281,7 @@ function update(skipWx) {
       const [r, g, b] = tintFor(p.altitude, null);
       map.setLight({ anchor: 'map', position: [1.5, p.azimuth, Math.min(88, Math.max(10, 90 - up))], color: `rgb(${r | 0},${g | 0},${b | 0})`, intensity: p.altitude > 0 ? 0.55 : 0.2 });
     }
-    drawShadows(); drawSun();
+    drawShadows(); drawSun(); if (cmp.on) compassHud();
     if (state.weather) renderWeather();
   });
 }
@@ -520,5 +522,80 @@ $('dlgForm').addEventListener('submit', (e) => {
   const was = !!editing;
   savePlans(); closeDlg(); renderPlans();
   toast(was ? '수정했어요' : '계획에 저장했어요', 1500);
+});
+
+// ---------- compass (phone heading) ----------
+// iOS gives webkitCompassHeading; we assume magnetic north and correct by an offset.
+// "해에 맞추기" lets the user point the phone at the real sun once to fix any error.
+const OKEY = 'haegil.compassOffset';
+const cmp = { on: false, heading: null, raw: null, pending: false, gotAny: false };
+const defaultOffset = () => (state.loc.lat > 33 && state.loc.lat < 39.5 && state.loc.lng > 124 && state.loc.lng < 132 ? -8.5 : 0);
+const getOffset = () => { try { const v = localStorage.getItem(OKEY); return v == null ? defaultOffset() : +v; } catch (e) { return defaultOffset(); } };
+const setOffset = (v) => { try { localStorage.setItem(OKEY, String(v)); } catch (e) {} };
+const norm = (a) => ((a % 360) + 360) % 360;
+const diff = (a, b) => ((a - b + 540) % 360) - 180; // signed shortest a-b
+
+function onOrient(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+  if (h == null) return;
+  const scr = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  h = norm(h + scr);
+  cmp.gotAny = true;
+  cmp.raw = cmp.raw == null ? h : norm(cmp.raw + diff(h, cmp.raw) * 0.25); // smooth
+  cmp.heading = norm(cmp.raw + getOffset());
+  if (!cmp.pending) { cmp.pending = true; requestAnimationFrame(() => { cmp.pending = false; applyCompass(); }); }
+}
+function applyCompass() {
+  if (!cmp.on || cmp.heading == null) return;
+  if (Math.abs(diff(map.getBearing(), cmp.heading)) > 0.7) map.jumpTo({ bearing: cmp.heading });
+  const { lng, lat } = state.loc, mpp = 156543.03 * Math.cos(lat * Math.PI / 180) / 2 ** map.getZoom();
+  const r = mpp * Math.min(innerWidth, innerHeight) * 0.42, pts = [[lng, lat]];
+  for (let a = -22; a <= 22; a += 4) pts.push(Sun.destination(lng, lat, cmp.heading + a, r));
+  pts.push([lng, lat]);
+  const src = map.getSource('cone'); if (src) src.setData({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [pts] } });
+  compassHud();
+}
+function compassHud() {
+  if (cmp.heading == null) return;
+  const { lat, lng } = state.loc, t = selDate(), p = Sun.position(t, lat, lng);
+  const d = diff(p.azimuth, cmp.heading), ad = Math.abs(d);
+  $('cTo').textContent = ad <= 2 ? `해(${fmt(t)}) 방향 정면` : `해(${fmt(t)}) 방향까지 ${d > 0 ? '오른쪽' : '왼쪽'} ${Math.round(ad)}°`;
+  $('cMe').textContent = `보는 방향 ${Math.round(cmp.heading)}° ${dirName(cmp.heading)} · 해 ${Math.round(p.azimuth)}°`;
+  $('chud').classList.toggle('hit', ad <= 2);
+}
+async function compassOn() {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') { toast('나침반을 쓰려면 방향 접근을 허용해 주세요. 앱을 지웠다 다시 추가하면 다시 물어봐요.', 4500); return; }
+    }
+  } catch (e) { toast('나침반 권한을 받지 못했어요.'); return; }
+  cmp.on = true; cmp.gotAny = false; cmp.raw = null;
+  addEventListener('deviceorientation', onOrient, true);
+  addEventListener('deviceorientationabsolute', onOrient, true);
+  map.touchZoomRotate.disableRotation(); map.dragRotate.disable();
+  $('compass').setAttribute('aria-pressed', 'true'); $('chud').classList.add('on'); layoutPadding();
+  $('cTo').textContent = '—'; $('cMe').textContent = '방향 읽는 중… 폰을 8자로 한 번 흔들면 정확해져요';
+  setTimeout(() => { if (cmp.on && !cmp.gotAny) { toast('이 기기에서는 나침반을 읽을 수 없어요.'); compassOff(); } }, 2500);
+}
+function compassOff() {
+  cmp.on = false; cmp.heading = null;
+  removeEventListener('deviceorientation', onOrient, true);
+  removeEventListener('deviceorientationabsolute', onOrient, true);
+  map.touchZoomRotate.enableRotation(); map.dragRotate.enable();
+  $('compass').setAttribute('aria-pressed', 'false'); $('chud').classList.remove('on', 'hit'); layoutPadding();
+  const src = map.getSource('cone'); if (src) src.setData(empty());
+  map.easeTo({ bearing: -20, duration: 500 });
+}
+$('compass').addEventListener('click', () => (cmp.on ? compassOff() : compassOn()));
+$('cCal').addEventListener('click', () => {
+  if (cmp.raw == null) return;
+  const now = new Date(), p = Sun.position(now, state.loc.lat, state.loc.lng);
+  if (p.altitude < 1) { toast('지금은 해가 떠 있지 않아 맞출 수 없어요. 해가 보일 때 해 쪽으로 폰 위쪽 끝을 향하고 눌러 주세요.', 4500); return; }
+  const off = Math.round(diff(p.azimuth, cmp.raw) * 10) / 10;
+  setOffset(off); cmp.heading = norm(cmp.raw + off); applyCompass();
+  toast(`실제 해 기준으로 나침반을 맞췄어요 (보정 ${off > 0 ? '+' : ''}${off}°)`, 3000);
 });
 }
